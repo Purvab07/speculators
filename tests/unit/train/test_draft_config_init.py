@@ -483,8 +483,9 @@ def test_build_from_config_only_fills_blank_verifier_name(tmp_path, blanked):
     assert built.config.speculators_config.verifier.name_or_path == "fallback-verifier"
 
 
-def test_build_from_config_only_preserves_existing_verifier_name(tmp_path):
-    model_dir = _save_config_only_dir(tmp_path, verifier_name_or_path="real-verifier")
+def test_build_from_config_only_cli_verifier_overrides_saved_name(tmp_path):
+    # --verifier-name-or-path wins over the saved verifier (#1338).
+    model_dir = _save_config_only_dir(tmp_path, verifier_name_or_path="saved-verifier")
 
     with patch.object(Eagle3DraftModel, "load_verifier_weights"):
         built = _build_from_config_only(
@@ -492,10 +493,19 @@ def test_build_from_config_only_preserves_existing_verifier_name(tmp_path):
             str(model_dir),
             None,
             None,
-            verifier_name_or_path="fallback-verifier",
+            verifier_name_or_path="cli-verifier",
         )
 
-    assert built.config.speculators_config.verifier.name_or_path == "real-verifier"
+    assert built.config.speculators_config.verifier.name_or_path == "cli-verifier"
+
+
+def test_build_from_config_only_keeps_saved_name_without_cli_verifier(tmp_path):
+    model_dir = _save_config_only_dir(tmp_path, verifier_name_or_path="saved-verifier")
+
+    with patch.object(Eagle3DraftModel, "load_verifier_weights"):
+        built = _build_from_config_only(Eagle3DraftModel, str(model_dir), None, None)
+
+    assert built.config.speculators_config.verifier.name_or_path == "saved-verifier"
 
 
 def test_config_roundtrip_drops_attn_implementation(tmp_path):

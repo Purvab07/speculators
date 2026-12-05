@@ -487,6 +487,51 @@ def parse_vocab_mappings(args: argparse.Namespace):
     return result
 
 
+def resolve_verifier_name_or_path(
+    config: PretrainedConfig, verifier_name_or_path: str | None
+) -> str:
+    """Decide which verifier a ``--from-pretrained`` draft trains against.
+
+    Precedence:
+
+    * ``--verifier-name-or-path`` given: it wins. If the draft's saved verifier
+      differs, warn and overwrite it, so verifier weights (``verifier_lm_head``,
+      ``verifier_norm``, ...) are loaded from the CLI verifier and the new
+      checkpoint records it.
+    * otherwise, a non-empty saved verifier is used.
+    * otherwise, raise: there is no verifier to train against.
+
+    The resolved value is written to ``config.speculators_config.verifier``
+    before the model is built, i.e. before any verifier weights are loaded.
+    """
+    speculators_config = getattr(config, "speculators_config", None)
+    verifier = getattr(speculators_config, "verifier", None)
+    saved = getattr(verifier, "name_or_path", None) or None
+
+    if verifier_name_or_path:
+        if saved and saved != verifier_name_or_path:
+            logger.warning(
+                "--verifier-name-or-path '%s' differs from the verifier saved in "
+                "the --from-pretrained draft ('%s'). Using '%s': verifier weights "
+                "are loaded from it and it is recorded in the new checkpoint.",
+                verifier_name_or_path,
+                saved,
+                verifier_name_or_path,
+            )
+        resolved = verifier_name_or_path
+    elif saved:
+        resolved = saved
+    else:
+        raise ValueError(
+            "No verifier supplied: pass --verifier-name-or-path or use a "
+            "--from-pretrained draft whose config names its verifier."
+        )
+
+    if verifier is not None:
+        verifier.name_or_path = resolved
+    return resolved
+
+
 def _build_from_config_only(
     model_class: type[SpeculatorModel],
     path: str,
@@ -504,16 +549,7 @@ def _build_from_config_only(
     config = model_class.config_class.from_pretrained(path)
     if draft_attn_impl is not None:
         config.transformer_layer_config._attn_implementation = draft_attn_impl  # noqa: SLF001
-    speculators_config = getattr(config, "speculators_config", None)
-    # Fall back to the CLI --verifier-name-or-path only when the saved config has
-    # no verifier path -- either null or blanked to "". A real path in the config
-    # takes precedence and the CLI value is ignored.
-    if (
-        verifier_name_or_path
-        and speculators_config is not None
-        and not getattr(speculators_config.verifier, "name_or_path", None)
-    ):
-        speculators_config.verifier.name_or_path = verifier_name_or_path
+    resolve_verifier_name_or_path(config, verifier_name_or_path)
     model = model_class(config=config)
     if hasattr(model, "load_vocab_mappings"):
         model.load_vocab_mappings(t2d, d2t)  # type: ignore[attr-defined, operator]
@@ -562,6 +598,7 @@ def build_draft_model(
         # the CLI selection before construction -- mirroring from_training_args.
         config = model_class.config_class.from_pretrained(args.from_pretrained)
         config.transformer_layer_config._attn_implementation = args.draft_attn_impl  # noqa: SLF001
+        resolve_verifier_name_or_path(config, args.verifier_name_or_path)
         return model_class.from_pretrained(
             args.from_pretrained,
             config=config,
